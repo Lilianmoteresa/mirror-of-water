@@ -150,7 +150,7 @@ const ripple = (() => {
 const ring = { x: 0, y: 0, r: 60, lens: 0, glow: 0, bloom: 0, spin: 0, state: 'idle', ripples: 0 };
 function placeRing() {
   ring.r = Math.round(Math.min(W, H) * .085);
-  ring.x = Math.round(mirrorRect.x + mirrorRect.w * .7);
+  ring.x = Math.round(mirrorRect.x + mirrorRect.w * .3);
   ring.y = Math.round(HY + (H - HY) * .5);
 }
 function ringBloom() { ring.bloom = 1; for (let i = 0; i < 3; i++) setTimeout(() => ripple.drop(ring.x, ring.y, 1.6), i * 160); }
@@ -166,26 +166,28 @@ const sense = (() => {
     const rw = ring.r / mirrorRect.w * video.videoWidth, rh = ring.r / mirrorRect.h * video.videoHeight;
     g.drawImage(video, vx * video.videoWidth - rw, vy * video.videoHeight - rh, rw * 2, rh * 2, 0, 0, N, N);
     const d = g.getImageData(0, 0, N, N).data;
-    let sum = 0, cnt = 0, bright = 0;
+    let sum = 0, sq = 0, cnt = 0, bright = 0;
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
       const dx = x - N / 2 + .5, dy = y - N / 2 + .5;
       if (dx * dx + dy * dy > (N / 2) * (N / 2)) continue;
-      const i = (y * N + x) * 4, l = d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11;
-      sum += l; cnt++;
-      if (l > 150 && d[i] > d[i + 2] + 25) bright++;         // warm, bright pixels: a lit gold screen
+      const i = (y * N + x) * 4, r = d[i], gg = d[i + 1], b = d[i + 2], l = r * .3 + gg * .59 + b * .11;
+      sum += l; sq += l * l; cnt++;
+      if (l > 95 && r > b + 35 && r >= gg) bright++;          // warm gold pixels: the bird on a lit screen
     }
-    const mean = sum / cnt, frac = bright / cnt;
+    const mean = sum / cnt, frac = bright / cnt, std = Math.sqrt(Math.max(0, sq / cnt - mean * mean));
     trace.push({ t: now, mean, frac });
     while (trace.length && now - trace[0].t > 3000) trace.shift();
     if (empty === null) empty = mean;
-    if (ring.state === 'idle' && frac < .02) empty = mix(empty, mean, .02);
-    const isPresent = frac > .045 || mean - empty > 22;
-    present = isPresent ? Math.min(1.5, present + 1 / 30) : Math.max(0, present - 1 / 15);
-    return { mean, frac, present };
+    // linked over USB, a loose guess is enough (the flash handshake confirms it); otherwise be stricter
+    const loose = link.connected && link.kind === 'usb';
+    const isPresent = loose ? (frac > .008 || std > 34) : (frac > .02);
+    const dts = trace.length > 1 ? Math.min(.1, (now - trace[trace.length - 2].t) / 1000) : 0;
+    present = isPresent ? Math.min(1.5, present + dts * 2.5) : Math.max(0, present - dts * 4);   // ~0.4 s to settle, by real time
+    return { mean, frac, std, present };
   }
   // mean brightness in a window after time t (ms) minus the mean just before it
   function stepAt(t) {
-    const before = trace.filter(p => p.t > t - 220 && p.t <= t + 20), after = trace.filter(p => p.t > t + 50 && p.t < t + 330);
+    const before = trace.filter(p => p.t > t - 240 && p.t <= t + 30), after = trace.filter(p => p.t > t + 60 && p.t < t + 560);
     if (before.length < 2 || after.length < 2) return null;
     const avg = a => a.reduce((s, p) => s + p.mean, 0) / a.length;
     return Math.max(...after.map(p => p.mean)) - avg(before);
@@ -194,10 +196,10 @@ const sense = (() => {
 })();
 
 // handshake: two flashes at a random rhythm; both must show up inside the ring
-let handshake = null;
+let handshake = null, retryAt = 0;
 function startHandshake(now) {
-  const gap = 520 + Math.random() * 260;
-  handshake = { t0: now + 80, t1: now + 80 + gap, sent0: false, sent1: false, done: now + 80 + gap + 450 };
+  const gap = 800 + Math.random() * 300;
+  handshake = { t0: now + 80, t1: now + 80 + gap, sent0: false, sent1: false, done: now + 80 + gap + 650 };
   ring.state = 'checking';
 }
 function stepHandshake(now) {
@@ -208,8 +210,8 @@ function stepHandshake(now) {
   if (now < h.done) return;
   const a = sense.stepAt(h.t0), b = sense.stepAt(h.t1);
   handshake = null;
-  if (a !== null && b !== null && a > 7 && b > 7) onRecognized();
-  else ring.state = 'idle';                            // try again on the next moment it is present
+  if (a !== null && b !== null && a > 6 && b > 6) onRecognized();
+  else { ring.state = 'idle'; retryAt = now + 900; }                            // try again on the next moment it is present
 }
 
 function drawRing(g, t, dt) {
@@ -634,7 +636,7 @@ function frame(now) {
       const s = sense.sample(now);
       if (!released && !handshake && ring.state === 'idle') {
         if (s.present >= 1) {
-          if (link.connected && link.kind === 'usb') startHandshake(now);
+          if (link.connected && link.kind === 'usb') { if (now > retryAt) startHandshake(now); }
           else if (!presentSince) presentSince = now;
           else if (now - presentSince > 1400) { presentSince = 0; onRecognized(); }
         } else presentSince = 0;
