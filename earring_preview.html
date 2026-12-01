@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Golden Bird · Earring Preview</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 30%,#1d1a14,#0b0a08 60%,#050505);color:#f3e8d6;font-family:system-ui,-apple-system,sans-serif}
+main{text-align:center;width:min(100%,580px);padding:24px 20px 30px}
+.piece{width:min(100%,466px,60svh);min-width:min(100%,254px);margin:12% auto 4%;position:relative}
+.bow{display:block;position:absolute;top:-12%;left:37%;width:26%;height:auto;filter:drop-shadow(0 4px 5px #000a)}
+.frame{padding:5px;border-radius:50%;background:conic-gradient(from 10deg,#fff1c5,#614424,#d7ad74,#fff0c7,#846039,#f2d8a6,#fff1c5);box-shadow:0 0 0 1px #b69772,0 18px 42px #0008}
+canvas{display:block;width:100%;height:auto;border-radius:50%;background:#000;touch-action:none;cursor:grab}
+.controls{display:flex;justify-content:center;gap:8px;margin:18px 0 8px;flex-wrap:wrap}
+button{font:inherit;font-size:12.5px;letter-spacing:.06em;border:1px solid #8f7657;border-radius:30px;background:#2a221b;color:#fff2df;padding:7px 14px;cursor:pointer}
+button:hover{background:#3d3127}
+#state{letter-spacing:.2em;font-size:12px;color:#cdbda6;text-transform:uppercase}
+</style>
+</head>
+<body>
+<main>
+<div class="piece" id="piece">
+<svg class="bow" viewBox="0 0 124 58" aria-hidden="true">
+<defs><linearGradient id="gold" x2=".85" y2="1"><stop stop-color="#fff2c4"/><stop offset=".48" stop-color="#ba8e59"/><stop offset=".72" stop-color="#ffe0a1"/><stop offset="1" stop-color="#775130"/></linearGradient></defs>
+<path d="M61 32C26 0 5 10 11 26c5 14 27 16 50 6 23 10 45 8 50-6 6-16-15-26-50 6m-2 2c-5 8-13 14-23 19m28-19c5 8 13 14 23 19M61 40v16" fill="none" stroke="url(#gold)" stroke-width="4" stroke-linecap="round"/>
+<path d="m61 23 9 8-9 10-9-10Z" fill="#fff2dc" stroke="#c9a270" stroke-width="2"/>
+</svg>
+<div class="frame"><canvas id="screen" width="466" height="466" aria-label="Earring screen. Tap to release or recall the bird; drag sideways to tilt."></canvas></div>
+</div>
+<div class="controls">
+<button id="search">Website searching (S)</button><button id="fly">Recognized → fly (F)</button><button id="recall">Recall (R)</button>
+<button id="shake">Shake</button><button id="flip">Flip 180°</button>
+</div>
+<div id="state">resting in the water</div>
+</main>
+<script src="earring_data.js"></script>
+<script src="earring_sim.js"></script>
+<script>
+'use strict';
+const cv = document.getElementById('screen'), g = cv.getContext('2d'), img = g.createImageData(466, 466);
+const buf = new Uint16Array(466 * 466), piece = document.getElementById('piece');
+const lut = new Uint8Array(65536 * 3);
+for (let c = 0; c < 65536; c++) { lut[c * 3] = ((c >> 11) & 31) * 255 / 31; lut[c * 3 + 1] = ((c >> 5) & 63) * 255 / 63; lut[c * 3 + 2] = (c & 31) * 255 / 31; }
+const names = ['resting in the water', 'flying away', 'double C in the water', 'returning'];
+Earring.st.onState = s => document.getElementById('state').textContent = names[s];
+let orientation = 0, dragTilt = 0, roll = 0, drag = null, force = 0, last = performance.now(), t0 = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, Math.max(.001, (now - last) / 1000)); last = now;
+  roll += (orientation + dragTilt - roll) * Math.min(1, dt * 8);
+  piece.style.transform = `rotate(${roll}rad)`;
+  const time = ((now - t0) / 1000) % 120;
+  Earring.step(dt, -roll, force, time);
+  force *= Math.max(0, 1 - dt * 9);
+  Earring.render(time, buf);
+  const d = img.data;
+  for (let i = 0, j = 0; i < buf.length; i++, j += 4) { const k = buf[i] * 3; d[j] = lut[k]; d[j + 1] = lut[k + 1]; d[j + 2] = lut[k + 2]; d[j + 3] = 255; }
+  g.putImageData(img, 0, 0);
+  requestAnimationFrame(frame);
+}
+cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, moved: false }; });
+cv.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x;
+  if (Math.hypot(dx, e.clientY - drag.y) > 7) drag.moved = true;
+  dragTilt = Math.max(-Math.PI, Math.min(Math.PI, -dx / cv.clientWidth * Math.PI * 2));
+});
+cv.addEventListener('pointerup', () => { if (drag && !drag.moved) Earring.tap(); drag = null; dragTilt = 0; });
+document.getElementById('search').onclick = () => Earring.command('S');
+document.getElementById('fly').onclick = () => Earring.command('F');
+document.getElementById('recall').onclick = () => Earring.command('R');
+document.getElementById('shake').onclick = () => { force = .8 * (Math.random() < .5 ? -1 : 1); };
+document.getElementById('flip').onclick = () => { orientation = orientation ? 0 : Math.PI; };
+addEventListener('keydown', e => { const k = e.key.toUpperCase(); if ('SFR'.includes(k) && k.length === 1) Earring.command(k); });
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mirror of Water</title>
+<style>
+html,body{margin:0;height:100%;background:#020302;overflow:hidden}
+canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+#fx{pointer-events:none}
+body.idle{cursor:none}
+/* the only UI: a small dot — dim ring = earring not connected, gold = connected, breathing = searching */
+#dot{position:fixed;right:18px;bottom:16px;width:7px;height:7px;border-radius:50%;border:1px solid #c9a96a66;transition:all .6s;pointer-events:none}
+#dot.on{background:#e8c98a;border-color:#e8c98a;box-shadow:0 0 8px #e8c98a88}
+#dot.search{animation:breathe .5s ease-in-out infinite alternate}
+@keyframes breathe{from{opacity:.35}to{opacity:1}}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="fx"></canvas>
+<div id="dot"></div>
+<video id="video" playsinline muted style="display:none"></video>
+<script src="lanternbird.js"></script>
+<script src="marble.js"></script>
+<script src="bird_data.js"></script>
+<script>
+'use strict';
+/*
+  Mirror of Water — interactive page for the golden-bird earring. No text on screen.
+  Controls:  click anywhere   connect the earring over Bluetooth (Chrome)
+             S  simulate recognition (no earring needed)     R  recall the bird to the earring
+             D  show the recognition heat map                 F  fullscreen
+  The camera starts on its own. The page finds the earring by the 2 Hz pulse of its rim,
+  tells it to release the bird, and the bird leaves the earring, turns into light and flies away with the flock.
+*/
+const SERVICE = '7a1e0001-5c4e-4d2b-9a77-c0ffee2027aa';
+const COMMAND = '7a1e0002-5c4e-4d2b-9a77-c0ffee2027aa';
+const glc = document.getElementById('gl'), fx = document.getElementById('fx'), fg = fx.getContext('2d');
+const video = document.getElementById('video'), dot = document.getElementById('dot');
+const TAU = Math.PI * 2, clamp = (x, a, b) => Math.max(a, Math.min(b, x)), mix = (a, b, t) => a + (b - a) * t;
+const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+let W = 0, H = 0, DPR = 1, HY = 0;
+const goldenBird = new Image(); goldenBird.src = window.GOLDEN_BIRD_URL;
+
+const bg = document.createElement('canvas'), bgg = bg.getContext('2d');
+const refl = document.createElement('canvas'), rg = refl.getContext('2d');
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+  W = innerWidth; H = innerHeight; HY = Math.round(H * .5);
+  for (const c of [glc, fx]) { c.width = W * DPR; c.height = H * DPR; }
+  bg.width = W; bg.height = H; refl.width = W >> 1; refl.height = H >> 1;
+  fg.setTransform(DPR, 0, 0, DPR, 0, 0);
+  makeMoon(); layoutVault(); updateMirrorRect();
+}
+
+// ---------------------------------------------------------------- hall: vault, lights, moon
+let lights = [], moonImg = null;
+function layoutVault() {
+  lights = [];
+  let s = 7;
+  const rnd = () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 4294967296;
+  for (let i = 0; i < 260; i++) lights.push({ x: rnd() * W, y: Math.pow(rnd(), 1.4) * HY * .96, b: .25 + rnd() * .75, f: .5 + rnd() * 2.2, p: rnd() * TAU, r: rnd() < .08 ? 1.6 : .8 });
+}
+function makeMoon() {
+  const R = Math.round(H * .075), c = document.createElement('canvas');
+  c.width = c.height = R * 2 + 4; const g = c.getContext('2d');
+  const tex = Marble.generate(R * 2, R * 2, 23, 1 / (R * .9));
+  const img = g.createImageData(R * 2, R * 2);
+  for (let y = 0; y < R * 2; y++) for (let x = 0; x < R * 2; x++) {
+    const dx = (x - R + .5) / R, dy = (y - R + .5) / R, d2 = dx * dx + dy * dy, o = (y * R * 2 + x) * 4;
+    if (d2 > 1) continue;
+    const l = (tex[o] * .3 + tex[o + 1] * .6 + tex[o + 2] * .1) / 255;
+    const shade = .55 + .45 * Math.sqrt(1 - d2) * (1 - .25 * (dx + dy));
+    const v = clamp(235 - (1 - l) * 120, 70, 245) * shade;
+    img.data[o] = v; img.data[o + 1] = v * .98; img.data[o + 2] = v * .96;
+    img.data[o + 3] = 255 * clamp((1 - Math.sqrt(d2)) * R, 0, 1);
+  }
+  g.putImageData(img, 2, 2);
+  moonImg = c;
+}
+function drawHall(g, t, sc) {
+  g.save(); g.scale(sc, sc);
+  const sky = g.createLinearGradient(0, 0, 0, HY);
+  sky.addColorStop(0, '#020403'); sky.addColorStop(.7, '#050907'); sky.addColorStop(1, '#0b120d');
+  g.fillStyle = sky; g.fillRect(0, 0, W, HY + 2);
+  const vx = W / 2, vy = HY * .78;
+  g.strokeStyle = 'rgba(150,170,140,.07)'; g.lineWidth = 1;
+  for (let i = -7; i <= 7; i++) { g.beginPath(); g.moveTo(vx, vy); g.quadraticCurveTo(vx + i * W * .07, -H * .1, vx + i * W * .16, -H * .05); g.stroke(); }
+  for (let k = 1; k < 9; k++) { const z = Math.pow(k / 8, 1.8); g.beginPath(); g.ellipse(vx, vy, W * .9 * z + 20, HY * 1.05 * z + 10, 0, Math.PI, TAU); g.stroke(); }
+  for (const L of lights) { g.fillStyle = `rgba(255,236,190,${L.b * (.55 + .45 * Math.sin(t * L.f + L.p))})`; g.fillRect(L.x, L.y, L.r, L.r); }
+  if (moonImg) {
+    const mx = W * .76, my = HY * .42, R = moonImg.width / 2;
+    const glow = g.createRadialGradient(mx, my, R * .8, mx, my, R * 2.4);
+    glow.addColorStop(0, 'rgba(230,225,210,.16)'); glow.addColorStop(1, 'rgba(230,225,210,0)');
+    g.fillStyle = glow; g.fillRect(mx - R * 3, my - R * 3, R * 6, R * 6);
+    g.drawImage(moonImg, mx - R, my - R);
+  }
+  g.restore();
+}
+
+// ---------------------------------------------------------------- flock of light birds
+const flock = [];
+function spawnBird(b, far = true) {
+  const lane = Math.random() < .5 ? 0 : 1;
+  b.X = lane ? -2.6 + (Math.random() - .5) * 1.6 : .3 + (Math.random() - .5) * 1.8;
+  b.Y = lane ? 2.6 + Math.random() * 1.4 : 1.4 + Math.random() * 1.2;
+  b.Z = far ? 40 + Math.random() * 30 : 4 + Math.random() * 60;
+  b.v = 3.2 + Math.random() * 2.2; b.phase = Math.random() * TAU; b.beat = 5 + Math.random() * 3;
+  b.drift = Math.random() * TAU; b.size = .9 + Math.random() * .5;
+  return b;
+}
+for (let i = 0; i < 46; i++) flock.push(spawnBird({}, false));
+function project(X, Y, Z) { const f = H * .95; return { x: W / 2 + f * X / Z, y: HY - f * (Y - .35) / Z, s: f / Z }; }
+function stepFlock(dt, t) {
+  for (const b of flock) {
+    b.Z -= b.v * dt; b.phase += b.beat * dt;
+    b.X += Math.sin(t * .4 + b.drift) * .25 * dt; b.Y += Math.cos(t * .5 + b.drift) * .12 * dt;
+    const p = project(b.X, b.Y, b.Z);
+    if (b.Z < 1.4 || p.x < -300 || p.x > W + 300 || p.y < -300) spawnBird(b);
+  }
+  flock.sort((a, b) => b.Z - a.Z);
+}
+function drawFlock(g, sc, reflPass) {
+  for (const b of flock) {
+    const p = project(b.X, b.Y, b.Z), L = p.s * .55 * b.size;
+    if (L < 1.5) continue;
+    const fog = clamp((70 - b.Z) / 25, 0, 1) * clamp(b.Z / 2, 0, 1);
+    const heading = Math.PI / 2 + clamp((p.x - W / 2) / W, -.5, .5) * .5 + Math.sin(b.drift + b.Z * .2) * .12;
+    g.save(); g.translate(p.x * sc, p.y * sc); g.scale(1, .82);
+    LanternBird.draw(g, 0, 0, heading, Math.min(L, H * .3) * sc, b.phase, { alpha: fog, glowScale: reflPass ? 1.4 : 1 });
+    g.restore();
+  }
+}
+
+// ---------------------------------------------------------------- the golden bird: leaves the earring, turns into light, flies away
+const bird = { on: false, t: 0, x0: 0, y0: 0, x: 0, y: 0, vx: 0, vy: 0, phase: 0, heading: -Math.PI / 2, L: 0, side: 1 };
+function releaseBird(x, y) {
+  Object.assign(bird, { on: true, t: 0, x0: x, y0: y, x, y, vx: 0, vy: -60, phase: 0, heading: -Math.PI / 2, side: x < W / 2 ? 1 : -1 });
+  ripple.drop(x, y, 2.4);
+}
+const METAL = .95, MORPH = .75, AWAY = 4.2;      // seconds per stage
+function stepBird(dt) {
+  const b = bird;
+  if (!b.on) return;
+  b.t += dt; b.phase += dt * 10;
+  if (b.t < METAL + MORPH) {                    // rise out of the earring, arc up toward the flock
+    const tx = W / 2 + b.side * W * .12, ty = HY * .62;
+    b.vx += ((tx - b.x) * 2.2 - b.vx * 1.6) * dt; b.vy += ((ty - b.y) * 2.2 - b.vy * 1.6) * dt;
+  } else {                                      // join the flock and fly into the hall
+    const k = b.t - METAL - MORPH;
+    const tx = W / 2 + Math.sin(k * 1.3) * W * .05, ty = HY * .76;
+    b.vx += ((tx - b.x) * 1.1 - b.vx * .8) * dt; b.vy += ((ty - b.y) * 1.1 - b.vy * .8) * dt;
+    if (k > AWAY) b.on = false;
+  }
+  b.x += b.vx * dt; b.y += b.vy * dt;
+  const sp = Math.hypot(b.vx, b.vy);
+  if (sp > 15) { const want = Math.atan2(b.vy, b.vx); b.heading += Math.atan2(Math.sin(want - b.heading), Math.cos(want - b.heading)) * Math.min(1, dt * 4); }
+}
+function drawBird(g, sc) {
+  const b = bird;
+  if (!b.on) return;
+  const grow = smooth(b.t / METAL), morph = smooth((b.t - METAL) / MORPH), away = smooth((b.t - METAL - MORPH) / AWAY);
+  const size = mix(H * .06, H * .26, grow) * (1 - away * .95);
+  const x = b.x * sc, y = b.y * sc;
+  if (morph < 1 && goldenBird.complete) {      // the real golden bird, as it was in the earring
+    const h = size * sc, w = h * goldenBird.width / goldenBird.height;
+    g.save(); g.translate(x, y); g.rotate((b.heading + Math.PI / 2) * .25 + .15);
+    g.globalAlpha = 1 - morph;
+    g.shadowColor = 'rgba(255,214,140,.55)'; g.shadowBlur = 18 * sc;
+    g.drawImage(goldenBird, -w / 2, -h / 2, w, h);
+    g.restore();
+  }
+  if (morph > 0) {                              // becomes a bird of light
+    if (morph < 1) {
+      const fl = Math.sin(morph * Math.PI), r = size * sc * (.6 + morph);
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(255,246,222,${.75 * fl})`); gr.addColorStop(1, 'rgba(255,230,180,0)');
+      g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    LanternBird.draw(g, x, y, b.heading, size * .55 * sc, b.phase, { alpha: morph * (1 - smooth((away - .8) / .2)), glowScale: 1.3 });
+  }
+}
+
+// ---------------------------------------------------------------- ripples
+const ripple = (() => {
+  const GW = 160, GH = 90;
+  let a = new Float32Array(GW * GH), b = new Float32Array(GW * GH);
+  const bytes = new Uint8Array(GW * GH * 4);
+  function drop(x, y, k = 1) {
+    const gx = Math.round(x / W * (GW - 1)), gy = Math.round(y / H * (GH - 1));
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const X = gx + i, Y = gy + j;
+      if (X > 0 && Y > 0 && X < GW - 1 && Y < GH - 1) a[Y * GW + X] += k * Math.exp(-(i * i + j * j) / 2);
+    }
+  }
+  function step() {
+    for (let y = 1; y < GH - 1; y++) for (let x = 1; x < GW - 1; x++) { const i = y * GW + x; b[i] = ((a[i - 1] + a[i + 1] + a[i - GW] + a[i + GW]) * .5 - b[i]) * .975; }
+    [a, b] = [b, a];
+    for (let i = 0; i < a.length; i++) { bytes[i * 4] = clamp(128 + a[i] * 60, 0, 255); bytes[i * 4 + 3] = 255; }
+  }
+  return { drop, step, bytes, GW, GH };
+})();
+
+// ---------------------------------------------------------------- camera mirror placement
+let mirrorRect = { x: 0, y: 0, w: 1, h: 1 }, mirrorAmount = 0;
+function updateMirrorRect() {
+  const aspect = video.videoWidth ? video.videoWidth / video.videoHeight : 16 / 9;
+  const h = (H - HY) * 1.02, w = Math.min(W * .9, h * aspect);
+  mirrorRect = { x: (W - w) / 2, y: HY + (H - HY) * .02, w, h: w / aspect };
+}
+function videoToScreen(vx, vy) { return { x: mirrorRect.x + (1 - vx) * mirrorRect.w, y: mirrorRect.y + vy * mirrorRect.h }; }
+
+// ---------------------------------------------------------------- water renderer (WebGL, with a 2D fallback)
+const water = (() => {
+  let gl = null;
+  try { gl = glc.getContext('webgl', { premultipliedAlpha: false }) || glc.getContext('experimental-webgl'); } catch (e) { gl = null; }
+  if (gl) try { return makeGL(gl); } catch (e) { console.warn('WebGL water failed, using 2D fallback', e); }
+  return make2D();
+
+  function makeGL(gl) {
+    const VS = `attribute vec2 p;varying vec2 uv;void main(){uv=p*.5+.5;uv.y=1.-uv.y;gl_Position=vec4(p,0,1);}`;
+    const FS = `precision mediump float;varying vec2 uv;
+uniform sampler2D uBg,uRefl,uMarble,uVideo,uRipple;uniform float uT,uHY,uAspect,uMirror;uniform vec4 uRect;
+float h(vec2 q){return texture2D(uRipple,q).r;}
+void main(){
+  if(uv.y<uHY){gl_FragColor=vec4(texture2D(uBg,uv).rgb,1.);return;}
+  float d=(uv.y-uHY)/(1.-uHY);float z=.08/(d+.035);
+  vec2 fl=vec2((uv.x-.5)*uAspect*z*2.2,z);vec2 e=vec2(1./160.,1./90.);
+  vec2 n=vec2(h(uv+vec2(e.x,0.))-h(uv-vec2(e.x,0.)),h(uv+vec2(0.,e.y))-h(uv-vec2(0.,e.y)))*1.4;
+  n+=vec2(sin(fl.y*9.-uT*1.6+sin(fl.x*3.+uT*.7)*1.3),cos(fl.x*7.+uT*1.2+fl.y*2.))*.012*(.25+d);
+  vec2 m1=fl*.32+vec2(uT*.006,-uT*.018)+n*.9;vec2 m2=fl*.55+vec2(-uT*.01,-uT*.03)-n*.6;
+  vec3 floorC=mix(texture2D(uMarble,m1).rgb,texture2D(uMarble,m2).rgb,.35)*mix(.18,.62,d);
+  float ry=uHY-(uv.y-uHY)*.92;vec2 rp=vec2(uv.x+n.x*.9,ry+n.y*1.6);vec3 r=vec3(0.);
+  for(int k=0;k<6;k++){float o=float(k)-2.5;r+=texture2D(uRefl,rp+vec2(0.,o*.006*(.4+d))).rgb;}
+  r/=6.;vec3 col=floorC+r*vec3(1.05,.92,.72)*mix(.95,.55,d)*1.6;
+  if(uMirror>0.){vec2 q=(uv-uRect.xy)/uRect.zw;vec2 vq=vec2(1.-q.x,q.y)+n*vec2(.05,.035);
+    float inside=smoothstep(0.,.26,q.x)*smoothstep(1.,.74,q.x)*smoothstep(0.,.2,q.y)*smoothstep(1.,.78,q.y);
+    if(inside>0.){vec3 v=texture2D(uVideo,clamp(vq,0.,1.)).rgb;float lum=dot(v,vec3(.3,.59,.11));
+      col=mix(col,mix(v,vec3(lum)*vec3(1.08,.96,.78),.35)*.9+r*.25,inside*uMirror);}}
+  col=mix(col,vec3(.03,.045,.035),pow(1.-d,6.)*.8);col+=vec3(1.,.85,.6)*exp(-d*90.)*.18;
+  gl_FragColor=vec4(col,1.);}`;
+    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const U = n => gl.getUniformLocation(prog, n);
+    const tex = (unit, name, wrap) => {
+      const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap || gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap || gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+      gl.uniform1i(U(name), unit); return t;
+    };
+    const T = { bg: tex(0, 'uBg'), refl: tex(1, 'uRefl'), marble: tex(2, 'uMarble', gl.MIRRORED_REPEAT), video: tex(3, 'uVideo'), ripple: tex(4, 'uRipple') };
+    const N = 512, m = Marble.generate(N, N, 7, 1 / 170);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, T.marble);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(m.buffer));
+    const up = (unit, t, src) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); };
+    return {
+      draw(t, camReady) {
+        gl.viewport(0, 0, glc.width, glc.height);
+        up(0, T.bg, bg); up(1, T.refl, refl);
+        if (camReady) up(3, T.video, video);
+        gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, T.ripple);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, ripple.GW, ripple.GH, 0, gl.RGBA, gl.UNSIGNED_BYTE, ripple.bytes);
+        gl.uniform1f(U('uT'), t); gl.uniform1f(U('uHY'), HY / H); gl.uniform1f(U('uAspect'), W / H); gl.uniform1f(U('uMirror'), mirrorAmount);
+        gl.uniform4f(U('uRect'), mirrorRect.x / W, mirrorRect.y / H, mirrorRect.w / W, mirrorRect.h / H);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      },
+    };
+  }
+
+  function make2D() {           // simpler water if WebGL is unavailable: still shows hall, reflections and the mirror
+    const g = glc.getContext('2d');
+    const N = 256, mc = document.createElement('canvas'); mc.width = mc.height = N;
+    mc.getContext('2d').putImageData(new ImageData(Marble.generate(N, N, 7, 1 / 90), N, N), 0, 0);
+    return {
+      draw(t, camReady) {
+        g.setTransform(DPR, 0, 0, DPR, 0, 0);
+        g.drawImage(bg, 0, 0, W, HY, 0, 0, W, HY);
+        g.globalAlpha = 1; g.drawImage(mc, 0, HY, W, H - HY);
+        g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, HY, W, H - HY);
+        for (let y = HY; y < H; y += 3) {
+          const ry = (HY - (y - HY) * .92) / H * refl.height, off = Math.sin(y * .07 - t * 2) * 4;
+          g.globalAlpha = .75; g.drawImage(refl, 0, ry, refl.width, 1.5, off, y, W, 3);
+        }
+        if (camReady && mirrorAmount > 0) {
+          g.save(); g.globalAlpha = mirrorAmount * .7; g.translate(mirrorRect.x + mirrorRect.w, mirrorRect.y); g.scale(-1, 1);
+          g.drawImage(video, 0, 0, mirrorRect.w, mirrorRect.h); g.restore();
+        }
+        g.globalAlpha = 1;
+      },
+    };
+  }
+})();
+
+// ---------------------------------------------------------------- recognition: a 2 Hz pulse in the camera image
+let camOn = false, recognized = false, lockFx = null, debugHeat = false;
+const det = (() => {
+  const GW = 64, GH = 36, N = 96;
+  const c = document.createElement('canvas'); c.width = GW; c.height = GH;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  const hist = new Float32Array(GW * GH * N), times = new Float64Array(N), score = new Float32Array(GW * GH);
+  let head = 0, count = 0, frame = 0, streak = 0, last = null;
+  function sample(now) {
+    g.drawImage(video, 0, 0, GW, GH);
+    const d = g.getImageData(0, 0, GW, GH).data;
+    for (let i = 0; i < GW * GH; i++) hist[i * N + head] = d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11;
+    times[head] = now / 1000; head = (head + 1) % N; count = Math.min(N, count + 1);
+    if (++frame % 5 || count < 40) return null;
+    const tNow = now / 1000, idx = [];
+    for (let k = 0; k < count; k++) { const j = (head - 1 - k + N) % N; if (tNow - times[j] <= 2.4) idx.push(j); }
+    if (idx.length < 30) return null;
+    const amp = (base, mean, f) => { let re = 0, im = 0; for (const j of idx) { const v = hist[base + j] - mean, w = TAU * f * times[j]; re += v * Math.cos(w); im += v * Math.sin(w); } return 2 * Math.hypot(re, im) / idx.length; };
+    let best = -1, bestS = 0;
+    for (let i = 0; i < GW * GH; i++) {
+      const base = i * N; let mean = 0;
+      for (const j of idx) mean += hist[base + j]; mean /= idx.length;
+      if (mean < 40) { score[i] = 0; continue; }
+      const a2 = amp(base, mean, 2), ctrl = Math.max(amp(base, mean, 1.2), amp(base, mean, 3.1));
+      const s = a2 > 1.4 && a2 > ctrl * 1.8 ? a2 / (ctrl + .6) : 0;
+      score[i] = s; if (s > bestS) { bestS = s; best = i; }
+    }
+    if (best < 0 || bestS < 2.2) { streak = Math.max(0, streak - 1); return { bestS }; }
+    const bx = best % GW, by = (best / GW) | 0;
+    streak = last && Math.abs(last.x - bx) <= 2 && Math.abs(last.y - by) <= 2 ? streak + 1 : 1;
+    last = { x: bx, y: by };
+    return { bestS, streak, x: (bx + .5) / GW, y: (by + .5) / GH };
+  }
+  function drawHeat(g) {
+    for (let i = 0; i < GW * GH; i++) {
+      if (score[i] <= .5) continue;
+      const p = videoToScreen((i % GW + .5) / GW, (((i / GW) | 0) + .5) / GH);
+      g.fillStyle = `rgba(255,${200 - score[i] * 20},80,${Math.min(.8, score[i] / 6)})`; g.fillRect(p.x - 6, p.y - 6, 12, 12);
+    }
+  }
+  return { sample, drawHeat };
+})();
+
+async function startCamera() {
+  if (camOn || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false });
+    video.srcObject = stream; await video.play();
+    camOn = true; updateMirrorRect();
+  } catch (e) { console.warn('camera unavailable', e); }
+}
+
+// ---------------------------------------------------------------- Bluetooth
+const ble = { connected: false, chr: null, timer: null, busy: false };
+async function connectEarring() {
+  if (ble.connected || ble.busy || !navigator.bluetooth) return;
+  ble.busy = true;
+  try {
+    const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+    device.addEventListener('gattserverdisconnected', () => { ble.connected = false; dot.className = ''; clearInterval(ble.timer); });
+    const server = await device.gatt.connect();
+    ble.chr = await (await server.getPrimaryService(SERVICE)).getCharacteristic(COMMAND);
+    await ble.chr.startNotifications();
+    ble.chr.addEventListener('characteristicvaluechanged', e => onEarringState(e.target.value.getUint8(0)));
+    ble.connected = true; dot.className = 'on search';
+    send('S'); ble.timer = setInterval(() => { if (!recognized) send('S'); }, 15000);
+  } catch (e) { console.warn('bluetooth', e); }
+  ble.busy = false;
+}
+async function send(ch) {
+  if (!ble.connected || !ble.chr) return;
+  try { await ble.chr.writeValueWithoutResponse(new Uint8Array([ch.charCodeAt(0)])); } catch (e) { console.warn(e); }
+}
+function onEarringState(s) { if (s === 0 && recognized && !bird.on) { recognized = false; dot.className = 'on search'; send('S'); } }
+
+function onRecognized(sx, sy) {
+  if (recognized) return;
+  recognized = true; dot.className = ble.connected ? 'on' : '';
+  lockFx = { x: sx, y: sy, t: 0 };
+  send('F');
+  setTimeout(() => releaseBird(sx, sy), 900);      // the bird leaves the earring screen about now
+}
+function recall() { send('R'); recognized = false; if (ble.connected) { dot.className = 'on search'; setTimeout(() => send('S'), 2500); } }
+
+addEventListener('pointerdown', e => { if (!ble.connected) connectEarring(); ripple.drop(e.clientX, e.clientY, 1.2); });
+addEventListener('pointermove', e => { if (e.clientY > HY) ripple.drop(e.clientX, e.clientY, .2); wake(); });
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'd') debugHeat = !debugHeat;
+  if (k === 's') { recognized = false; onRecognized(W * .62, HY + (H - HY) * .42); }
+  if (k === 'r') recall();
+  if (k === 'f') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+  if (k === 'b') connectEarring();
+});
+let idleTimer = null;
+function wake() { document.body.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500); }
+
+// ---------------------------------------------------------------- main loop
+let last = performance.now(), simT = 0;
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now; simT += dt;
+  try {
+    const camReady = camOn && video.readyState >= 2;
+    if (camReady && !recognized) {
+      const r = det.sample(now);
+      if (r && r.streak >= 4) { const p = videoToScreen(r.x, r.y); onRecognized(p.x, p.y); }
+    }
+    if (Math.random() < dt * 1.5) ripple.drop(Math.random() * W, HY + Math.random() * (H - HY), .35);
+    stepFlock(dt, simT); stepBird(dt); ripple.step();
+    mirrorAmount += ((camReady ? .55 : 0) - mirrorAmount) * Math.min(1, dt * 1.5);
+    bgg.setTransform(1, 0, 0, 1, 0, 0); drawHall(bgg, simT, 1);
+    rg.setTransform(1, 0, 0, 1, 0, 0); drawHall(rg, simT, .5); drawFlock(rg, .5, true); drawBird(rg, .5);
+    water.draw(simT, camReady);
+    fg.clearRect(0, 0, W, H);
+    fg.save(); fg.beginPath(); fg.rect(0, 0, W, HY + 4); fg.clip(); drawFlock(fg, 1, false); fg.restore();
+    drawBird(fg, 1);
+    if (lockFx) {
+      lockFx.t += dt;
+      for (let i = 0; i < 3; i++) {
+        const r = 14 + (lockFx.t * 90 + i * 26) % 110, a = Math.max(0, 1 - r / 124) * clamp(2.4 - lockFx.t, 0, 1);
+        fg.strokeStyle = `rgba(255,222,150,${a})`; fg.lineWidth = 1.4; fg.beginPath(); fg.arc(lockFx.x, lockFx.y, r, 0, TAU); fg.stroke();
+      }
+      if (lockFx.t > 2.6) lockFx = null;
+    }
+    if (debugHeat && camReady) det.drawHeat(fg);
+  } catch (e) { console.error(e); }
+  requestAnimationFrame(frame);
+}
+addEventListener('resize', resize);
+resize(); wake(); startCamera();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
