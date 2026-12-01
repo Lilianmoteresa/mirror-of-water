@@ -9,11 +9,9 @@ html,body{margin:0;height:100%;background:#020302;overflow:hidden}
 canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
 #fx{pointer-events:none}
 body.idle{cursor:none}
-/* the only UI: a small dot — dim ring = earring not connected, gold = connected, breathing = searching */
+/* the only UI: a small dot — ring = not linked, gold = linked to the earring */
 #dot{position:fixed;right:18px;bottom:16px;width:7px;height:7px;border-radius:50%;border:1px solid #c9a96a66;transition:all .6s;pointer-events:none}
 #dot.on{background:#e8c98a;border-color:#e8c98a;box-shadow:0 0 8px #e8c98a88}
-#dot.search{animation:breathe .5s ease-in-out infinite alternate}
-@keyframes breathe{from{opacity:.35}to{opacity:1}}
 </style>
 </head>
 <body>
@@ -27,32 +25,22 @@ body.idle{cursor:none}
 <script>
 'use strict';
 /*
-  Mirror of Water — interactive page for the golden-bird earring. No text on screen.
-  Controls:  click anywhere   connect the earring over Bluetooth (Chrome)
-             S  simulate recognition (no earring needed)     R  recall the bird to the earring
-             D  show the recognition heat map                 F  fullscreen
-  The camera starts on its own. The page finds the earring by the 2 Hz pulse of its rim,
-  tells it to release the bird, and the bird leaves the earring, turns into light and flies away with the flock.
+  Mirror of Water — the earring and this page as one piece. No text on screen.
+  Keep the earring on its USB cable. Click anywhere once to link it (Chrome asks which port; it is remembered).
+  Hold the earring in the gold ring on the water: the page asks it to flash twice; when the ring sees both,
+  the earring releases its golden bird, which flies out of the ring here, circles the hall, skims the water,
+  turns into light and leaves with the flock. The earring keeps the double C.
+  Keys:  S simulate  ·  R recall the bird  ·  B link over Bluetooth instead  ·  D brightness trace  ·  F fullscreen
 */
-const SERVICE = '7a1e0001-5c4e-4d2b-9a77-c0ffee2027aa';
-const COMMAND = '7a1e0002-5c4e-4d2b-9a77-c0ffee2027aa';
 const glc = document.getElementById('gl'), fx = document.getElementById('fx'), fg = fx.getContext('2d');
 const video = document.getElementById('video'), dot = document.getElementById('dot');
 const TAU = Math.PI * 2, clamp = (x, a, b) => Math.max(a, Math.min(b, x)), mix = (a, b, t) => a + (b - a) * t;
 const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 let W = 0, H = 0, DPR = 1, HY = 0;
 const goldenBird = new Image(); goldenBird.src = window.GOLDEN_BIRD_URL;
-
 const bg = document.createElement('canvas'), bgg = bg.getContext('2d');
 const refl = document.createElement('canvas'), rg = refl.getContext('2d');
-function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
-  W = innerWidth; H = innerHeight; HY = Math.round(H * .5);
-  for (const c of [glc, fx]) { c.width = W * DPR; c.height = H * DPR; }
-  bg.width = W; bg.height = H; refl.width = W >> 1; refl.height = H >> 1;
-  fg.setTransform(DPR, 0, 0, DPR, 0, 0);
-  makeMoon(); layoutVault(); updateMirrorRect();
-}
+
 
 // ---------------------------------------------------------------- hall: vault, lights, moon
 let lights = [], moonImg = null;
@@ -133,54 +121,6 @@ function drawFlock(g, sc, reflPass) {
   }
 }
 
-// ---------------------------------------------------------------- the golden bird: leaves the earring, turns into light, flies away
-const bird = { on: false, t: 0, x0: 0, y0: 0, x: 0, y: 0, vx: 0, vy: 0, phase: 0, heading: -Math.PI / 2, L: 0, side: 1 };
-function releaseBird(x, y) {
-  Object.assign(bird, { on: true, t: 0, x0: x, y0: y, x, y, vx: 0, vy: -60, phase: 0, heading: -Math.PI / 2, side: x < W / 2 ? 1 : -1 });
-  ripple.drop(x, y, 2.4);
-}
-const METAL = .95, MORPH = .75, AWAY = 4.2;      // seconds per stage
-function stepBird(dt) {
-  const b = bird;
-  if (!b.on) return;
-  b.t += dt; b.phase += dt * 10;
-  if (b.t < METAL + MORPH) {                    // rise out of the earring, arc up toward the flock
-    const tx = W / 2 + b.side * W * .12, ty = HY * .62;
-    b.vx += ((tx - b.x) * 2.2 - b.vx * 1.6) * dt; b.vy += ((ty - b.y) * 2.2 - b.vy * 1.6) * dt;
-  } else {                                      // join the flock and fly into the hall
-    const k = b.t - METAL - MORPH;
-    const tx = W / 2 + Math.sin(k * 1.3) * W * .05, ty = HY * .76;
-    b.vx += ((tx - b.x) * 1.1 - b.vx * .8) * dt; b.vy += ((ty - b.y) * 1.1 - b.vy * .8) * dt;
-    if (k > AWAY) b.on = false;
-  }
-  b.x += b.vx * dt; b.y += b.vy * dt;
-  const sp = Math.hypot(b.vx, b.vy);
-  if (sp > 15) { const want = Math.atan2(b.vy, b.vx); b.heading += Math.atan2(Math.sin(want - b.heading), Math.cos(want - b.heading)) * Math.min(1, dt * 4); }
-}
-function drawBird(g, sc) {
-  const b = bird;
-  if (!b.on) return;
-  const grow = smooth(b.t / METAL), morph = smooth((b.t - METAL) / MORPH), away = smooth((b.t - METAL - MORPH) / AWAY);
-  const size = mix(H * .06, H * .26, grow) * (1 - away * .95);
-  const x = b.x * sc, y = b.y * sc;
-  if (morph < 1 && goldenBird.complete) {      // the real golden bird, as it was in the earring
-    const h = size * sc, w = h * goldenBird.width / goldenBird.height;
-    g.save(); g.translate(x, y); g.rotate((b.heading + Math.PI / 2) * .25 + .15);
-    g.globalAlpha = 1 - morph;
-    g.shadowColor = 'rgba(255,214,140,.55)'; g.shadowBlur = 18 * sc;
-    g.drawImage(goldenBird, -w / 2, -h / 2, w, h);
-    g.restore();
-  }
-  if (morph > 0) {                              // becomes a bird of light
-    if (morph < 1) {
-      const fl = Math.sin(morph * Math.PI), r = size * sc * (.6 + morph);
-      const gr = g.createRadialGradient(x, y, 0, x, y, r);
-      gr.addColorStop(0, `rgba(255,246,222,${.75 * fl})`); gr.addColorStop(1, 'rgba(255,230,180,0)');
-      g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    LanternBird.draw(g, x, y, b.heading, size * .55 * sc, b.phase, { alpha: morph * (1 - smooth((away - .8) / .2)), glowScale: 1.3 });
-  }
-}
 
 // ---------------------------------------------------------------- ripples
 const ripple = (() => {
@@ -202,14 +142,338 @@ const ripple = (() => {
   return { drop, step, bytes, GW, GH };
 })();
 
-// ---------------------------------------------------------------- camera mirror placement
-let mirrorRect = { x: 0, y: 0, w: 1, h: 1 }, mirrorAmount = 0;
-function updateMirrorRect() {
-  const aspect = video.videoWidth ? video.videoWidth / video.videoHeight : 16 / 9;
-  const h = (H - HY) * 1.02, w = Math.min(W * .9, h * aspect);
-  mirrorRect = { x: (W - w) / 2, y: HY + (H - HY) * .02, w, h: w / aspect };
+
+// ---------------------------------------------------------------- the recognition ring
+// A fine gold double ring on the water. Inside it the camera is clear, like a small mirror.
+// Put the earring in the ring: once something bright sits there, the page asks the earring (over USB) to flash twice;
+// if the ring brightens in step both times, it is this earring → the bird is released.
+const ring = { x: 0, y: 0, r: 60, lens: 0, glow: 0, bloom: 0, spin: 0, state: 'idle', ripples: 0 };
+function placeRing() {
+  ring.r = Math.round(Math.min(W, H) * .085);
+  ring.x = Math.round(mirrorRect.x + mirrorRect.w * .7);
+  ring.y = Math.round(HY + (H - HY) * .5);
 }
-function videoToScreen(vx, vy) { return { x: mirrorRect.x + (1 - vx) * mirrorRect.w, y: mirrorRect.y + vy * mirrorRect.h }; }
+function ringBloom() { ring.bloom = 1; for (let i = 0; i < 3; i++) setTimeout(() => ripple.drop(ring.x, ring.y, 1.6), i * 160); }
+
+const sense = (() => {
+  const N = 40, c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  const trace = [];                    // {t, mean, bright}
+  let present = 0, empty = null, hand = null;
+  function sample(now) {
+    // the ring on screen → the same spot in the (mirrored) camera image
+    const vx = 1 - (ring.x - mirrorRect.x) / mirrorRect.w, vy = (ring.y - mirrorRect.y) / mirrorRect.h;
+    const rw = ring.r / mirrorRect.w * video.videoWidth, rh = ring.r / mirrorRect.h * video.videoHeight;
+    g.drawImage(video, vx * video.videoWidth - rw, vy * video.videoHeight - rh, rw * 2, rh * 2, 0, 0, N, N);
+    const d = g.getImageData(0, 0, N, N).data;
+    let sum = 0, cnt = 0, bright = 0;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const dx = x - N / 2 + .5, dy = y - N / 2 + .5;
+      if (dx * dx + dy * dy > (N / 2) * (N / 2)) continue;
+      const i = (y * N + x) * 4, l = d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11;
+      sum += l; cnt++;
+      if (l > 150 && d[i] > d[i + 2] + 25) bright++;         // warm, bright pixels: a lit gold screen
+    }
+    const mean = sum / cnt, frac = bright / cnt;
+    trace.push({ t: now, mean, frac });
+    while (trace.length && now - trace[0].t > 3000) trace.shift();
+    if (empty === null) empty = mean;
+    if (ring.state === 'idle' && frac < .02) empty = mix(empty, mean, .02);
+    const isPresent = frac > .045 || mean - empty > 22;
+    present = isPresent ? Math.min(1.5, present + 1 / 30) : Math.max(0, present - 1 / 15);
+    return { mean, frac, present };
+  }
+  // mean brightness in a window after time t (ms) minus the mean just before it
+  function stepAt(t) {
+    const before = trace.filter(p => p.t > t - 220 && p.t <= t + 20), after = trace.filter(p => p.t > t + 50 && p.t < t + 330);
+    if (before.length < 2 || after.length < 2) return null;
+    const avg = a => a.reduce((s, p) => s + p.mean, 0) / a.length;
+    return Math.max(...after.map(p => p.mean)) - avg(before);
+  }
+  return { sample, stepAt, get present() { return present; }, trace };
+})();
+
+// handshake: two flashes at a random rhythm; both must show up inside the ring
+let handshake = null;
+function startHandshake(now) {
+  const gap = 520 + Math.random() * 260;
+  handshake = { t0: now + 80, t1: now + 80 + gap, sent0: false, sent1: false, done: now + 80 + gap + 450 };
+  ring.state = 'checking';
+}
+function stepHandshake(now) {
+  const h = handshake;
+  if (!h) return;
+  if (!h.sent0 && now >= h.t0) { h.sent0 = true; link.send('L'); }
+  if (!h.sent1 && now >= h.t1) { h.sent1 = true; link.send('L'); }
+  if (now < h.done) return;
+  const a = sense.stepAt(h.t0), b = sense.stepAt(h.t1);
+  handshake = null;
+  if (a !== null && b !== null && a > 7 && b > 7) onRecognized();
+  else ring.state = 'idle';                            // try again on the next moment it is present
+}
+
+function drawRing(g, t, dt) {
+  ring.spin += dt * (ring.state === 'checking' ? 1.6 : .25);
+  const want = ring.state === 'checking' ? 1 : sense.present > .6 ? .75 : .35;
+  ring.glow += (want - ring.glow) * Math.min(1, dt * 4);
+  ring.bloom = Math.max(0, ring.bloom - dt * .7);
+  ring.lens += ((camOn ? 1 : 0) - ring.lens) * Math.min(1, dt * 2);
+  const { x, y, r } = ring, a = ring.glow;
+  g.save();
+  // soft halo on the water
+  const halo = g.createRadialGradient(x, y, r * .9, x, y, r * 1.6);
+  halo.addColorStop(0, `rgba(255,222,160,${.10 * a})`); halo.addColorStop(1, 'rgba(255,222,160,0)');
+  g.fillStyle = halo; g.beginPath(); g.arc(x, y, r * 1.6, 0, TAU); g.fill();
+  // inner fine ring
+  g.strokeStyle = `rgba(255,228,170,${.55 * a + .2})`; g.lineWidth = 1.1;
+  g.beginPath(); g.arc(x, y, r, 0, TAU); g.stroke();
+  // outer bezel: 60 fine ticks, slowly turning
+  g.strokeStyle = `rgba(232,201,138,${.45 * a + .1})`; g.lineWidth = 1;
+  g.beginPath();
+  for (let i = 0; i < 60; i++) {
+    const ang = ring.spin + i / 60 * TAU, l = i % 5 ? 3 : 7;
+    g.moveTo(x + Math.cos(ang) * (r + 6), y + Math.sin(ang) * (r + 6));
+    g.lineTo(x + Math.cos(ang) * (r + 6 + l), y + Math.sin(ang) * (r + 6 + l));
+  }
+  g.stroke();
+  // checking: an arc of light runs around the ring
+  if (ring.state === 'checking') {
+    g.strokeStyle = 'rgba(255,240,205,.9)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(x, y, r + 2, ring.spin * 2, ring.spin * 2 + 1.2); g.stroke();
+  }
+  // bloom after recognition
+  if (ring.bloom > 0) {
+    for (let i = 0; i < 3; i++) {
+      const k = 1 - ring.bloom, rr = r * (1 + k * (1.2 + i * .5));
+      g.strokeStyle = `rgba(255,226,160,${ring.bloom * (.6 - i * .15)})`; g.lineWidth = 1.4;
+      g.beginPath(); g.arc(x, y, rr, 0, TAU); g.stroke();
+    }
+  }
+  g.restore();
+}
+
+// ---------------------------------------------------------------- the link to the earring: USB cable (Web Serial), Bluetooth as a fallback
+const SERVICE = '7a1e0001-5c4e-4d2b-9a77-c0ffee2027aa';
+const COMMAND = '7a1e0002-5c4e-4d2b-9a77-c0ffee2027aa';
+const link = (() => {
+  let port = null, writer = null, chr = null, kind = null, busy = false;
+  const api = { state: -1, connected: false, kind: null, onExit: null, onState: null };
+
+  async function openSerial(p) {
+    await p.open({ baudRate: 115200 });
+    try { await p.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+    port = p; writer = p.writable.getWriter(); kind = 'usb';
+    api.connected = true; api.kind = 'usb'; dot.className = 'on';
+    readLoop(p);
+    api.send('P');
+  }
+  async function readLoop(p) {
+    const decoder = new TextDecoder(); let buf = '';
+    try {
+      const reader = p.readable.getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) { handleLine(buf.slice(0, i).trim()); buf = buf.slice(i + 1); }
+        if (buf.length > 512) buf = buf.slice(-128);
+      }
+    } catch (e) { console.warn('serial read ended', e); }
+    api.connected = false; dot.className = ''; port = null; writer = null;
+  }
+  function handleLine(line) {
+    const at = line.indexOf('@');
+    if (at < 0) return;
+    const msg = line.slice(at);
+    if (msg.startsWith('@X')) api.onExit && api.onExit();
+    else if (msg.startsWith('@S')) { api.state = +msg[2]; api.onState && api.onState(api.state); }
+  }
+  async function connectUsb() {
+    if (!navigator.serial) return false;
+    const p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    await openSerial(p); return true;
+  }
+  async function connectBle() {
+    if (!navigator.bluetooth) return false;
+    const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+    device.addEventListener('gattserverdisconnected', () => { api.connected = false; dot.className = ''; });
+    const server = await device.gatt.connect();
+    chr = await (await server.getPrimaryService(SERVICE)).getCharacteristic(COMMAND);
+    await chr.startNotifications();
+    chr.addEventListener('characteristicvaluechanged', e => { api.state = e.target.value.getUint8(0); api.onState && api.onState(api.state); });
+    kind = 'ble'; api.connected = true; api.kind = 'ble'; dot.className = 'on';
+    return true;
+  }
+  api.connect = async (preferBle) => {
+    if (api.connected || busy) return;
+    busy = true;
+    try { if (preferBle || !navigator.serial) await connectBle(); else await connectUsb(); }
+    catch (e) { console.warn('connect', e); }
+    busy = false;
+  };
+  api.reconnect = async () => {                 // reopen a port the user already allowed, without asking again
+    if (!navigator.serial || api.connected) return;
+    try { const ports = await navigator.serial.getPorts(); if (ports.length) await openSerial(ports[0]); } catch (e) { console.warn('reconnect', e); }
+  };
+  api.send = async (ch) => {
+    try {
+      if (kind === 'usb' && writer) await writer.write(new Uint8Array([ch.charCodeAt(0)]));
+      else if (kind === 'ble' && chr && ch !== 'L' && ch !== 'P') await chr.writeValueWithoutResponse(new Uint8Array([ch.charCodeAt(0)]));
+    } catch (e) { console.warn('send', e); }
+  };
+  return api;
+})();
+
+// ---------------------------------------------------------------- the golden bird's flight
+// Leaves the earring through the top of the ring → rises past the moon → sweeps the vault → skims the water,
+// touching ripples → turns into light, shedding gold → joins the flock and fades into the hall.
+// Recall runs the path in reverse: a bird of light comes back and turns gold as it enters the ring.
+const bird = { on: false, mode: 'out', t: 0, T: 12, path: null, lens: [], total: 0, trail: [], flakes: [], x: 0, y: 0, heading: -Math.PI / 2, onArrive: null };
+const BIRD_FWD = -0.95;      // the direction the bird in the image faces (up and to the right)
+
+function catmull(p0, p1, p2, p3, t) {
+  const t2 = t * t, t3 = t2 * t;
+  return {
+    x: .5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+    y: .5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+  };
+}
+function buildPath(points) {
+  const pts = [], P = [points[0], ...points, points[points.length - 1]];
+  for (let i = 1; i < P.length - 2; i++) for (let k = 0; k < 40; k++) pts.push(catmull(P[i - 1], P[i], P[i + 1], P[i + 2], k / 40));
+  pts.push(points[points.length - 1]);
+  const lens = [0];
+  for (let i = 1; i < pts.length; i++) lens.push(lens[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  return { pts, lens, total: lens[lens.length - 1] };
+}
+function pathAt(path, s) {                       // s: arc length → point + tangent
+  const { pts, lens } = path;
+  let lo = 0, hi = lens.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (lens[m] < s) lo = m; else hi = m; }
+  const f = (s - lens[lo]) / Math.max(1e-6, lens[hi] - lens[lo]);
+  const a = pts[lo], b = pts[hi];
+  return { x: mix(a.x, b.x, f), y: mix(a.y, b.y, f), heading: Math.atan2(b.y - a.y, b.x - a.x) };
+}
+function flightPoints() {
+  const vx = W / 2, vy = HY * .78, side = ring.x > W / 2 ? -1 : 1;
+  return [
+    { x: ring.x, y: ring.y - ring.r * .9 },                            // through the top of the ring
+    { x: ring.x + side * W * .05, y: HY + (ring.y - HY) * .25 },
+    { x: W * .82, y: HY * .5 },                                        // up past the moon
+    { x: W * .6, y: H * .1 },                                          // across the vault
+    { x: W * .22, y: H * .16 },
+    { x: W * .08, y: HY * .8 },
+    { x: W * .2, y: HY + H * .07 },                                    // down to skim the water
+    { x: W * .48, y: HY + H * .05 },
+    { x: W * .68, y: HY + H * .02 },
+    { x: W * .6, y: HY * .72 },                                        // rise and join the flock
+    { x: vx + W * .03, y: vy },
+    { x: vx, y: vy - 4 },
+  ];
+}
+function sOf(u) {                                 // monotone ease: slow start, steady middle, slow arrival
+  const e = u * u * (3 - 2 * u);
+  return mix(u, e, .55);
+}
+
+function releaseBird() {
+  if (bird.on) return;
+  const p = buildPath(flightPoints());
+  Object.assign(bird, { on: true, mode: 'out', t: 0, T: 12.5, path: p, trail: [], flakes: [], onArrive: null });
+  ripple.drop(ring.x, ring.y - ring.r, 2.2);
+}
+function recallBird(onArrive) {
+  if (bird.on) return;
+  const p = buildPath(flightPoints().reverse());
+  Object.assign(bird, { on: true, mode: 'back', t: 0, T: 7.5, path: p, trail: [], flakes: [], onArrive });
+}
+
+function stepBird(dt) {
+  const b = bird;
+  if (!b.on) return;
+  b.t += dt;
+  const u = clamp(b.t / b.T, 0, 1);
+  const at = pathAt(b.path, b.path.total * sOf(u));
+  const prevX = b.x, prevY = b.y;
+  b.x = at.x; b.y = at.y;
+  b.heading = at.heading;
+  b.trail.push({ x: b.x, y: b.y, t: b.t });
+  while (b.trail.length && b.t - b.trail[0].t > 1.4) b.trail.shift();
+  const gold = goldAmount();
+  // gold leaf flaking off while it turns into light
+  if (gold > .05 && gold < .95 && Math.random() < dt * 40) {
+    b.flakes.push({ x: b.x + (Math.random() - .5) * 20, y: b.y + (Math.random() - .5) * 20, vx: (Math.random() - .5) * 30, vy: 10 + Math.random() * 30, age: 0, life: 1.4 + Math.random() });
+  }
+  for (const f of b.flakes) { f.age += dt; f.vy += 40 * dt; f.x += f.vx * dt; f.y += f.vy * dt; if (f.y > HY && !f.hit) { f.hit = true; ripple.drop(f.x, f.y, .5); } }
+  b.flakes = b.flakes.filter(f => f.age < f.life);
+  // skimming the water: the wingtip leaves a line of ripples
+  if (b.y > HY - 6 && b.y < HY + H * .12 && Math.hypot(b.x - prevX, b.y - prevY) > 1 && Math.random() < dt * 30) ripple.drop(b.x, b.y + 6, .9);
+  if (u >= 1) {
+    b.on = false;
+    if (b.mode === 'back') { ripple.drop(ring.x, ring.y, 2.4); ringBloom(); if (b.onArrive) b.onArrive(); }
+  }
+}
+function goldAmount() {                           // 1 = the metal bird, 0 = a bird of light
+  const u = bird.t / bird.T;
+  return bird.mode === 'out' ? 1 - smooth((u - .16) / .26) : smooth((u - .78) / .2);
+}
+function birdSize() {
+  const u = bird.t / bird.T;
+  const big = H * .2, small = ring.r * 1.5;
+  if (bird.mode === 'out') return mix(small, big, smooth(u / .12)) * (1 - .92 * smooth((u - .78) / .22));
+  return mix(big * .08, big, smooth(u / .25)) * (1 - (1 - small / big) * smooth((u - .82) / .18));
+}
+
+function drawBird(g, sc) {
+  const b = bird;
+  if (!b.on) return;
+  const gold = goldAmount(), size = birdSize(), x = b.x * sc, y = b.y * sc;
+  // a silk ribbon of light behind it (not mirrored in the water: the reflection stays clean)
+  if (b.trail.length > 2 && sc === 1) {
+    g.save(); g.globalCompositeOperation = 'lighter'; g.lineCap = 'round';
+    for (let i = 1; i < b.trail.length; i++) {
+      const p = b.trail[i - 1], q = b.trail[i], age = (b.t - q.t) / 1.4;
+      g.strokeStyle = `rgba(255,${Math.round(mix(214, 240, 1 - gold))},${Math.round(mix(140, 220, 1 - gold))},${.32 * (1 - age)})`;
+      g.lineWidth = Math.max(.5, size * .07 * (1 - age)) * sc;
+      g.beginPath(); g.moveTo(p.x * sc, p.y * sc); g.lineTo(q.x * sc, q.y * sc); g.stroke();
+    }
+    g.restore();
+  }
+  for (const f of b.flakes) {
+    const a = 1 - f.age / f.life;
+    g.fillStyle = `rgba(255,${200 + Math.round(40 * a)},120,${.85 * a})`;
+    g.save(); g.translate(f.x * sc, f.y * sc); g.rotate(f.age * 6); g.fillRect(-1.6 * sc, -.7 * sc, 3.2 * sc, 1.4 * sc); g.restore();
+  }
+  // the metal bird (Lilian's image), banking with the path and breathing like a wingbeat
+  if (gold > .01 && goldenBird.complete) {
+    const flip = Math.cos(b.heading) < 0;
+    const h = size * sc, w = h * goldenBird.width / goldenBird.height;
+    const fwd = flip ? Math.PI - BIRD_FWD : BIRD_FWD;
+    g.save(); g.translate(x, y); g.rotate(b.heading - fwd); if (flip) g.scale(-1, 1);
+    g.scale(1, 1 + Math.sin(b.t * 7) * .04);
+    g.globalAlpha = gold;
+    g.shadowColor = 'rgba(255,214,140,.6)'; g.shadowBlur = 22 * sc;
+    // leaving the earring: only the part outside the ring is visible for the first moment
+    if (b.mode === 'out' && b.t < .45 && sc === 1) {
+      g.restore(); g.save();
+      g.beginPath(); g.rect(0, 0, W, H); g.arc(ring.x, ring.y, ring.r, 0, TAU, true); g.clip('evenodd');
+      g.translate(x, y); g.rotate(b.heading - fwd); if (flip) g.scale(-1, 1);
+      g.globalAlpha = gold; g.shadowColor = 'rgba(255,214,140,.6)'; g.shadowBlur = 22;
+    }
+    g.drawImage(goldenBird, -w / 2, -h / 2, w, h);
+    g.restore();
+  }
+  if (gold < .99) {                               // the bird of light
+    const fl = Math.sin(clamp(1 - gold, 0, 1) * Math.PI);
+    if (fl > .02) {
+      const r = size * sc * .9, gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(255,246,222,${.45 * fl})`); gr.addColorStop(1, 'rgba(255,230,180,0)');
+      g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    LanternBird.draw(g, x, y, b.heading, size * .5 * sc, b.t * 9, { alpha: 1 - gold, glowScale: 1.4 });
+  }
+}
 
 // ---------------------------------------------------------------- water renderer (WebGL, with a 2D fallback)
 const water = (() => {
@@ -221,7 +485,7 @@ const water = (() => {
   function makeGL(gl) {
     const VS = `attribute vec2 p;varying vec2 uv;void main(){uv=p*.5+.5;uv.y=1.-uv.y;gl_Position=vec4(p,0,1);}`;
     const FS = `precision mediump float;varying vec2 uv;
-uniform sampler2D uBg,uRefl,uMarble,uVideo,uRipple;uniform float uT,uHY,uAspect,uMirror;uniform vec4 uRect;
+uniform sampler2D uBg,uRefl,uMarble,uVideo,uRipple;uniform float uT,uHY,uAspect,uMirror,uLens;uniform vec4 uRect;uniform vec3 uCircle;
 float h(vec2 q){return texture2D(uRipple,q).r;}
 void main(){
   if(uv.y<uHY){gl_FragColor=vec4(texture2D(uBg,uv).rgb,1.);return;}
@@ -238,6 +502,10 @@ void main(){
     float inside=smoothstep(0.,.26,q.x)*smoothstep(1.,.74,q.x)*smoothstep(0.,.2,q.y)*smoothstep(1.,.78,q.y);
     if(inside>0.){vec3 v=texture2D(uVideo,clamp(vq,0.,1.)).rgb;float lum=dot(v,vec3(.3,.59,.11));
       col=mix(col,mix(v,vec3(lum)*vec3(1.08,.96,.78),.35)*.9+r*.25,inside*uMirror);}}
+  // 识别圈：圈内镜头更清晰，像一面小小的水镜
+  if(uLens>0.){vec2 dd=(uv-uCircle.xy)*vec2(uAspect,1.);float cd=length(dd);
+    if(cd<uCircle.z){vec2 q=(uv-uRect.xy)/uRect.zw;vec3 v=texture2D(uVideo,clamp(vec2(1.-q.x,q.y)+n*.004,0.,1.)).rgb;
+      float edge=smoothstep(uCircle.z,uCircle.z*.82,cd);col=mix(col,v*vec3(1.04,1.,.94),edge*uLens*.92);}}
   col=mix(col,vec3(.03,.045,.035),pow(1.-d,6.)*.8);col+=vec3(1.,.85,.6)*exp(-d*90.)*.18;
   gl_FragColor=vec4(col,1.);}`;
     const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
@@ -270,6 +538,7 @@ void main(){
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, ripple.GW, ripple.GH, 0, gl.RGBA, gl.UNSIGNED_BYTE, ripple.bytes);
         gl.uniform1f(U('uT'), t); gl.uniform1f(U('uHY'), HY / H); gl.uniform1f(U('uAspect'), W / H); gl.uniform1f(U('uMirror'), mirrorAmount);
         gl.uniform4f(U('uRect'), mirrorRect.x / W, mirrorRect.y / H, mirrorRect.w / W, mirrorRect.h / H);
+        gl.uniform3f(U('uCircle'), ring.x / W, ring.y / H, ring.r / H); gl.uniform1f(U('uLens'), camReady ? ring.lens : 0);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       },
     };
@@ -292,6 +561,8 @@ void main(){
         if (camReady && mirrorAmount > 0) {
           g.save(); g.globalAlpha = mirrorAmount * .7; g.translate(mirrorRect.x + mirrorRect.w, mirrorRect.y); g.scale(-1, 1);
           g.drawImage(video, 0, 0, mirrorRect.w, mirrorRect.h); g.restore();
+          g.save(); g.beginPath(); g.arc(ring.x, ring.y, ring.r, 0, Math.PI * 2); g.clip(); g.globalAlpha = .92 * ring.lens;
+          g.translate(mirrorRect.x + mirrorRect.w, mirrorRect.y); g.scale(-1, 1); g.drawImage(video, 0, 0, mirrorRect.w, mirrorRect.h); g.restore();
         }
         g.globalAlpha = 1;
       },
@@ -299,49 +570,17 @@ void main(){
   }
 })();
 
-// ---------------------------------------------------------------- recognition: a 2 Hz pulse in the camera image
-let camOn = false, recognized = false, lockFx = null, debugHeat = false;
-const det = (() => {
-  const GW = 64, GH = 36, N = 96;
-  const c = document.createElement('canvas'); c.width = GW; c.height = GH;
-  const g = c.getContext('2d', { willReadFrequently: true });
-  const hist = new Float32Array(GW * GH * N), times = new Float64Array(N), score = new Float32Array(GW * GH);
-  let head = 0, count = 0, frame = 0, streak = 0, last = null;
-  function sample(now) {
-    g.drawImage(video, 0, 0, GW, GH);
-    const d = g.getImageData(0, 0, GW, GH).data;
-    for (let i = 0; i < GW * GH; i++) hist[i * N + head] = d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11;
-    times[head] = now / 1000; head = (head + 1) % N; count = Math.min(N, count + 1);
-    if (++frame % 5 || count < 40) return null;
-    const tNow = now / 1000, idx = [];
-    for (let k = 0; k < count; k++) { const j = (head - 1 - k + N) % N; if (tNow - times[j] <= 2.4) idx.push(j); }
-    if (idx.length < 30) return null;
-    const amp = (base, mean, f) => { let re = 0, im = 0; for (const j of idx) { const v = hist[base + j] - mean, w = TAU * f * times[j]; re += v * Math.cos(w); im += v * Math.sin(w); } return 2 * Math.hypot(re, im) / idx.length; };
-    let best = -1, bestS = 0;
-    for (let i = 0; i < GW * GH; i++) {
-      const base = i * N; let mean = 0;
-      for (const j of idx) mean += hist[base + j]; mean /= idx.length;
-      if (mean < 40) { score[i] = 0; continue; }
-      const a2 = amp(base, mean, 2), ctrl = Math.max(amp(base, mean, 1.2), amp(base, mean, 3.1));
-      const s = a2 > 1.4 && a2 > ctrl * 1.8 ? a2 / (ctrl + .6) : 0;
-      score[i] = s; if (s > bestS) { bestS = s; best = i; }
-    }
-    if (best < 0 || bestS < 2.2) { streak = Math.max(0, streak - 1); return { bestS }; }
-    const bx = best % GW, by = (best / GW) | 0;
-    streak = last && Math.abs(last.x - bx) <= 2 && Math.abs(last.y - by) <= 2 ? streak + 1 : 1;
-    last = { x: bx, y: by };
-    return { bestS, streak, x: (bx + .5) / GW, y: (by + .5) / GH };
-  }
-  function drawHeat(g) {
-    for (let i = 0; i < GW * GH; i++) {
-      if (score[i] <= .5) continue;
-      const p = videoToScreen((i % GW + .5) / GW, (((i / GW) | 0) + .5) / GH);
-      g.fillStyle = `rgba(255,${200 - score[i] * 20},80,${Math.min(.8, score[i] / 6)})`; g.fillRect(p.x - 6, p.y - 6, 12, 12);
-    }
-  }
-  return { sample, drawHeat };
-})();
 
+// ---------------------------------------------------------------- camera mirror placement
+let mirrorRect = { x: 0, y: 0, w: 1, h: 1 }, mirrorAmount = 0;
+function updateMirrorRect() {
+  const aspect = video.videoWidth ? video.videoWidth / video.videoHeight : 16 / 9;
+  const h = (H - HY) * 1.02, w = Math.min(W * .9, h * aspect);
+  mirrorRect = { x: (W - w) / 2, y: HY + (H - HY) * .02, w, h: w / aspect };
+  placeRing();
+}
+
+let camOn = false;
 async function startCamera() {
   if (camOn || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
   try {
@@ -351,85 +590,89 @@ async function startCamera() {
   } catch (e) { console.warn('camera unavailable', e); }
 }
 
-// ---------------------------------------------------------------- Bluetooth
-const ble = { connected: false, chr: null, timer: null, busy: false };
-async function connectEarring() {
-  if (ble.connected || ble.busy || !navigator.bluetooth) return;
-  ble.busy = true;
-  try {
-    const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
-    device.addEventListener('gattserverdisconnected', () => { ble.connected = false; dot.className = ''; clearInterval(ble.timer); });
-    const server = await device.gatt.connect();
-    ble.chr = await (await server.getPrimaryService(SERVICE)).getCharacteristic(COMMAND);
-    await ble.chr.startNotifications();
-    ble.chr.addEventListener('characteristicvaluechanged', e => onEarringState(e.target.value.getUint8(0)));
-    ble.connected = true; dot.className = 'on search';
-    send('S'); ble.timer = setInterval(() => { if (!recognized) send('S'); }, 15000);
-  } catch (e) { console.warn('bluetooth', e); }
-  ble.busy = false;
+// ---------------------------------------------------------------- the story
+// waiting → (earring in the ring, confirmed) → earring releases its bird → bird flies out of the ring here
+let released = false, waitingExit = null;
+function onRecognized() {
+  if (released || bird.on) return;
+  released = true; ring.state = 'done'; ringBloom();
+  if (link.connected) {
+    link.send('F');
+    waitingExit = setTimeout(() => { waitingExit = null; releaseBird(); }, 1600);   // in case the exit message is missed
+  } else setTimeout(releaseBird, 900);
 }
-async function send(ch) {
-  if (!ble.connected || !ble.chr) return;
-  try { await ble.chr.writeValueWithoutResponse(new Uint8Array([ch.charCodeAt(0)])); } catch (e) { console.warn(e); }
+link.onExit = () => { if (waitingExit) { clearTimeout(waitingExit); waitingExit = null; } releaseBird(); };
+link.onState = s => {
+  if (s === 0 && released && !bird.on) { released = false; ring.state = 'idle'; }   // bird is back in the earring
+  if (s === 1 && !released) { released = true; ring.state = 'done'; }              // released by a tap on the earring
+};
+function recall() {
+  if (bird.on) return;
+  recallBird(() => { link.send('R'); setTimeout(() => { released = false; ring.state = 'idle'; }, 1800); });
 }
-function onEarringState(s) { if (s === 0 && recognized && !bird.on) { recognized = false; dot.className = 'on search'; send('S'); } }
 
-function onRecognized(sx, sy) {
-  if (recognized) return;
-  recognized = true; dot.className = ble.connected ? 'on' : '';
-  lockFx = { x: sx, y: sy, t: 0 };
-  send('F');
-  setTimeout(() => releaseBird(sx, sy), 900);      // the bird leaves the earring screen about now
-}
-function recall() { send('R'); recognized = false; if (ble.connected) { dot.className = 'on search'; setTimeout(() => send('S'), 2500); } }
-
-addEventListener('pointerdown', e => { if (!ble.connected) connectEarring(); ripple.drop(e.clientX, e.clientY, 1.2); });
+addEventListener('pointerdown', e => { if (!link.connected) link.connect(false); ripple.drop(e.clientX, e.clientY, 1.2); });
 addEventListener('pointermove', e => { if (e.clientY > HY) ripple.drop(e.clientX, e.clientY, .2); wake(); });
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
-  if (k === 'd') debugHeat = !debugHeat;
-  if (k === 's') { recognized = false; onRecognized(W * .62, HY + (H - HY) * .42); }
+  if (k === 's') { released = false; onRecognized(); }
   if (k === 'r') recall();
+  if (k === 'b') link.connect(true);
+  if (k === 'd') debug = !debug;
   if (k === 'f') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
-  if (k === 'b') connectEarring();
 });
-let idleTimer = null;
+let idleTimer = null, debug = false;
 function wake() { document.body.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500); }
 
 // ---------------------------------------------------------------- main loop
-let last = performance.now(), simT = 0;
+let last = performance.now(), simT = 0, presentSince = 0;
 function frame(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now; simT += dt;
   try {
     const camReady = camOn && video.readyState >= 2;
-    if (camReady && !recognized) {
-      const r = det.sample(now);
-      if (r && r.streak >= 4) { const p = videoToScreen(r.x, r.y); onRecognized(p.x, p.y); }
+    if (camReady && video.videoWidth) {
+      const s = sense.sample(now);
+      if (!released && !handshake && ring.state === 'idle') {
+        if (s.present >= 1) {
+          if (link.connected && link.kind === 'usb') startHandshake(now);
+          else if (!presentSince) presentSince = now;
+          else if (now - presentSince > 1400) { presentSince = 0; onRecognized(); }
+        } else presentSince = 0;
+      }
+      stepHandshake(now);
     }
     if (Math.random() < dt * 1.5) ripple.drop(Math.random() * W, HY + Math.random() * (H - HY), .35);
+    if (Math.random() < dt * .35) ripple.drop(ring.x, ring.y, .5);            // the ring breathes into the water
     stepFlock(dt, simT); stepBird(dt); ripple.step();
-    mirrorAmount += ((camReady ? .55 : 0) - mirrorAmount) * Math.min(1, dt * 1.5);
+    mirrorAmount += ((camReady ? .5 : 0) - mirrorAmount) * Math.min(1, dt * 1.5);
     bgg.setTransform(1, 0, 0, 1, 0, 0); drawHall(bgg, simT, 1);
     rg.setTransform(1, 0, 0, 1, 0, 0); drawHall(rg, simT, .5); drawFlock(rg, .5, true); drawBird(rg, .5);
     water.draw(simT, camReady);
     fg.clearRect(0, 0, W, H);
     fg.save(); fg.beginPath(); fg.rect(0, 0, W, HY + 4); fg.clip(); drawFlock(fg, 1, false); fg.restore();
+    drawRing(fg, simT, dt);
     drawBird(fg, 1);
-    if (lockFx) {
-      lockFx.t += dt;
-      for (let i = 0; i < 3; i++) {
-        const r = 14 + (lockFx.t * 90 + i * 26) % 110, a = Math.max(0, 1 - r / 124) * clamp(2.4 - lockFx.t, 0, 1);
-        fg.strokeStyle = `rgba(255,222,150,${a})`; fg.lineWidth = 1.4; fg.beginPath(); fg.arc(lockFx.x, lockFx.y, r, 0, TAU); fg.stroke();
-      }
-      if (lockFx.t > 2.6) lockFx = null;
+    if (debug && sense.trace.length > 2) {          // brightness inside the ring over the last 3 s (no text)
+      const tr = sense.trace, t1 = tr[tr.length - 1].t;
+      fg.strokeStyle = 'rgba(255,220,150,.8)'; fg.beginPath();
+      tr.forEach((p, i) => { const X = ring.x - 90 + (p.t - t1 + 3000) / 3000 * 180, Y = ring.y + ring.r + 50 - p.mean * .3; i ? fg.lineTo(X, Y) : fg.moveTo(X, Y); });
+      fg.stroke();
     }
-    if (debugHeat && camReady) det.drawHeat(fg);
   } catch (e) { console.error(e); }
   requestAnimationFrame(frame);
 }
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+  W = innerWidth; H = innerHeight; HY = Math.round(H * .5);
+  for (const c of [glc, fx]) { c.width = W * DPR; c.height = H * DPR; }
+  bg.width = W; bg.height = H; refl.width = W >> 1; refl.height = H >> 1;
+  fg.setTransform(DPR, 0, 0, DPR, 0, 0);
+  makeMoon(); layoutVault(); updateMirrorRect();
+}
 addEventListener('resize', resize);
-resize(); wake(); startCamera();
+resize(); wake(); startCamera(); link.reconnect();
 requestAnimationFrame(frame);
+
 </script>
 </body>
 </html>
