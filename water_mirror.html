@@ -211,8 +211,11 @@ function stepHandshake(now) {
   if (!h.sent1 && now >= h.t1) { h.sent1 = true; link.send('L'); }
   if (now < h.done) return;
   const a = sense.stepAt(h.t0), b = sense.stepAt(h.t1);
-  handshake = null; lastHandshake = { a, b, at: now };
-  if (a !== null && b !== null && a > 6 && b > 6) onRecognized();
+  // ordinary flicker: the same measurement at moments when nothing was sent
+  const noise = Math.max(...[h.t0 - 900, h.t0 - 600, h.t0 - 350].map(t => sense.stepAt(t)).filter(v => v !== null), 0);
+  const need = Math.max(12, noise * 2.5);
+  handshake = null; lastHandshake = { a, b, need, at: now };
+  if (a !== null && b !== null && a > need && b > need) onRecognized();
   else { ring.state = 'idle'; retryAt = now + 900; }                            // try again on the next moment it is present
 }
 
@@ -645,7 +648,7 @@ function frame(now) {
       const s = sense.sample(now);
       if (!released && !handshake && ring.state === 'idle') {
         if (s.present >= 1) {
-          if (link.connected && link.kind === 'usb') { if (now > retryAt) startHandshake(now); }
+          if (link.connected && link.kind === 'usb') { if (link.state >= 0 && now > retryAt) startHandshake(now); }
           else if (link.connected && link.kind === 'ble') {               // Bluetooth has no flash handshake: presence is enough
             if (!presentSince) presentSince = now; else if (now - presentSince > 1400) { presentSince = 0; onRecognized(); }
           } else needLink = true;                                          // not linked: never fly alone — ask for a click instead
@@ -656,6 +659,7 @@ function frame(now) {
       if (released && !bird.on && !link.connected && s.present < .3) { released = false; ring.state = 'idle'; }
       if (!link.connected) dot.className = needLink ? 'ask' : '';
     }
+    if (link.connected && link.kind === 'usb' && link.state < 0 && now - (window.__lastPing || 0) > 2000) { window.__lastPing = now; link.send('P'); }
     if (Math.random() < dt * 1.5) ripple.drop(Math.random() * W, HY + Math.random() * (H - HY), .35);
     if (Math.random() < dt * .35) ripple.drop(ring.x, ring.y, .5);            // the ring breathes into the water
     stepFlock(dt, simT); stepBird(dt); ripple.step();
@@ -676,7 +680,8 @@ function frame(now) {
         'last    ' + (lastLine || '—'),
         'ring    ' + ring.state + (released ? '  (released)' : '') + (needLink ? '  — click the page to link the earring' : ''),
         'present ' + sense.present.toFixed(2) + '   gold ' + ((tr.frac || 0) * 100).toFixed(1) + '%   contrast ' + (tr.std || 0).toFixed(0) + '   bright ' + (tr.mean || 0).toFixed(0),
-        'flash   ' + (lastHandshake ? (lastHandshake.a === null ? '–' : lastHandshake.a.toFixed(1)) + ' / ' + (lastHandshake.b === null ? '–' : lastHandshake.b.toFixed(1)) + '  (need > 6)' : '—'),
+        'flash   ' + (lastHandshake ? (lastHandshake.a === null ? '–' : lastHandshake.a.toFixed(1)) + ' / ' + (lastHandshake.b === null ? '–' : lastHandshake.b.toFixed(1)) + '  (need > ' + lastHandshake.need.toFixed(1) + ')' : '—'),
+        'earring ' + (link.connected && link.kind === 'usb' ? (link.state >= 0 ? 'answering' : 'NOT answering — flash the USB firmware (3f75a345)') : '—'),
       ];
       fg.save(); fg.font = '12px ui-monospace, Menlo, monospace'; fg.fillStyle = 'rgba(0,0,0,.6)';
       fg.fillRect(12, 12, 560, rows.length * 17 + 12); fg.fillStyle = '#f3e3c0';
