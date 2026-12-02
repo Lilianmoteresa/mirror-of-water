@@ -12,6 +12,8 @@ body.idle{cursor:none}
 /* the only UI: a small dot — ring = not linked, gold = linked to the earring */
 #dot{position:fixed;right:18px;bottom:16px;width:7px;height:7px;border-radius:50%;border:1px solid #c9a96a66;transition:all .6s;pointer-events:none}
 #dot.on{background:#e8c98a;border-color:#e8c98a;box-shadow:0 0 8px #e8c98a88}
+#dot.ask{border-color:#f3d79c;animation:ask .7s ease-in-out infinite alternate}
+@keyframes ask{from{box-shadow:0 0 0 #f3d79c00;opacity:.4}to{box-shadow:0 0 12px #f3d79c;opacity:1}}
 </style>
 </head>
 <body>
@@ -216,7 +218,7 @@ function stepHandshake(now) {
 
 function drawRing(g, t, dt) {
   ring.spin += dt * (ring.state === 'checking' ? 1.6 : .25);
-  const want = ring.state === 'checking' ? 1 : sense.present > .6 ? .75 : .35;
+  const want = ring.state === 'checking' ? 1 : needLink ? .7 + .3 * Math.sin(t * 6) : sense.present > .6 ? .75 : .35;
   ring.glow += (want - ring.glow) * Math.min(1, dt * 4);
   ring.bloom = Math.max(0, ring.bloom - dt * .7);
   ring.lens += ((camOn ? 1 : 0) - ring.lens) * Math.min(1, dt * 2);
@@ -595,7 +597,7 @@ async function startCamera() {
 
 // ---------------------------------------------------------------- the story
 // waiting → (earring in the ring, confirmed) → earring releases its bird → bird flies out of the ring here
-let released = false, waitingExit = null;
+let released = false, waitingExit = null, needLink = false;
 function onRecognized() {
   if (released || bird.on) return;
   released = true; ring.state = 'done'; ringBloom();
@@ -638,13 +640,15 @@ function frame(now) {
       if (!released && !handshake && ring.state === 'idle') {
         if (s.present >= 1) {
           if (link.connected && link.kind === 'usb') { if (now > retryAt) startHandshake(now); }
-          else if (!presentSince) presentSince = now;
-          else if (now - presentSince > 1400) { presentSince = 0; onRecognized(); }
-        } else presentSince = 0;
+          else if (link.connected && link.kind === 'ble') {               // Bluetooth has no flash handshake: presence is enough
+            if (!presentSince) presentSince = now; else if (now - presentSince > 1400) { presentSince = 0; onRecognized(); }
+          } else needLink = true;                                          // not linked: never fly alone — ask for a click instead
+        } else { presentSince = 0; needLink = false; }
       }
       stepHandshake(now);
       // not linked: once the bird has flown and the earring is taken out of the ring, wait for it again
       if (released && !bird.on && !link.connected && s.present < .3) { released = false; ring.state = 'idle'; }
+      if (!link.connected) dot.className = needLink ? 'ask' : '';
     }
     if (Math.random() < dt * 1.5) ripple.drop(Math.random() * W, HY + Math.random() * (H - HY), .35);
     if (Math.random() < dt * .35) ripple.drop(ring.x, ring.y, .5);            // the ring breathes into the water
@@ -663,7 +667,7 @@ function frame(now) {
         'camera  ' + (camReady ? video.videoWidth + '×' + video.videoHeight : 'off'),
         'link    ' + (link.connected ? link.kind : 'none') + '   earring state ' + link.state,
         'last    ' + (lastLine || '—'),
-        'ring    ' + ring.state + (released ? '  (released)' : ''),
+        'ring    ' + ring.state + (released ? '  (released)' : '') + (needLink ? '  — click the page to link the earring' : ''),
         'present ' + sense.present.toFixed(2) + '   gold ' + ((tr.frac || 0) * 100).toFixed(1) + '%   contrast ' + (tr.std || 0).toFixed(0) + '   bright ' + (tr.mean || 0).toFixed(0),
         'flash   ' + (lastHandshake ? (lastHandshake.a === null ? '–' : lastHandshake.a.toFixed(1)) + ' / ' + (lastHandshake.b === null ? '–' : lastHandshake.b.toFixed(1)) + '  (need > 6)' : '—'),
       ];
