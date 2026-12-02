@@ -175,7 +175,7 @@ const sense = (() => {
       if (l > 95 && r > b + 35 && r >= gg) bright++;          // warm gold pixels: the bird on a lit screen
     }
     const mean = sum / cnt, frac = bright / cnt, std = Math.sqrt(Math.max(0, sq / cnt - mean * mean));
-    trace.push({ t: now, mean, frac });
+    trace.push({ t: now, mean, frac, std });
     while (trace.length && now - trace[0].t > 3000) trace.shift();
     if (empty === null) empty = mean;
     // linked over USB, a loose guess is enough (the flash handshake confirms it); otherwise be stricter
@@ -196,7 +196,7 @@ const sense = (() => {
 })();
 
 // handshake: two flashes at a random rhythm; both must show up inside the ring
-let handshake = null, retryAt = 0;
+let handshake = null, retryAt = 0, lastHandshake = null, lastLine = '';
 function startHandshake(now) {
   const gap = 800 + Math.random() * 300;
   handshake = { t0: now + 80, t1: now + 80 + gap, sent0: false, sent1: false, done: now + 80 + gap + 650 };
@@ -209,7 +209,7 @@ function stepHandshake(now) {
   if (!h.sent1 && now >= h.t1) { h.sent1 = true; link.send('L'); }
   if (now < h.done) return;
   const a = sense.stepAt(h.t0), b = sense.stepAt(h.t1);
-  handshake = null;
+  handshake = null; lastHandshake = { a, b, at: now };
   if (a !== null && b !== null && a > 6 && b > 6) onRecognized();
   else { ring.state = 'idle'; retryAt = now + 900; }                            // try again on the next moment it is present
 }
@@ -285,6 +285,7 @@ const link = (() => {
     api.connected = false; dot.className = ''; port = null; writer = null;
   }
   function handleLine(line) {
+    if (line) lastLine = line.slice(0, 40);
     const at = line.indexOf('@');
     if (at < 0) return;
     const msg = line.slice(at);
@@ -642,6 +643,8 @@ function frame(now) {
         } else presentSince = 0;
       }
       stepHandshake(now);
+      // not linked: once the bird has flown and the earring is taken out of the ring, wait for it again
+      if (released && !bird.on && !link.connected && s.present < .3) { released = false; ring.state = 'idle'; }
     }
     if (Math.random() < dt * 1.5) ripple.drop(Math.random() * W, HY + Math.random() * (H - HY), .35);
     if (Math.random() < dt * .35) ripple.drop(ring.x, ring.y, .5);            // the ring breathes into the water
@@ -654,6 +657,20 @@ function frame(now) {
     fg.save(); fg.beginPath(); fg.rect(0, 0, W, HY + 4); fg.clip(); drawFlock(fg, 1, false); fg.restore();
     drawRing(fg, simT, dt);
     drawBird(fg, 1);
+    if (debug) {                                     // diagnostics, only while D is on
+      const tr = sense.trace[sense.trace.length - 1] || {};
+      const rows = [
+        'camera  ' + (camReady ? video.videoWidth + '×' + video.videoHeight : 'off'),
+        'link    ' + (link.connected ? link.kind : 'none') + '   earring state ' + link.state,
+        'last    ' + (lastLine || '—'),
+        'ring    ' + ring.state + (released ? '  (released)' : ''),
+        'present ' + sense.present.toFixed(2) + '   gold ' + ((tr.frac || 0) * 100).toFixed(1) + '%   contrast ' + (tr.std || 0).toFixed(0) + '   bright ' + (tr.mean || 0).toFixed(0),
+        'flash   ' + (lastHandshake ? (lastHandshake.a === null ? '–' : lastHandshake.a.toFixed(1)) + ' / ' + (lastHandshake.b === null ? '–' : lastHandshake.b.toFixed(1)) + '  (need > 6)' : '—'),
+      ];
+      fg.save(); fg.font = '12px ui-monospace, Menlo, monospace'; fg.fillStyle = 'rgba(0,0,0,.6)';
+      fg.fillRect(12, 12, 360, rows.length * 17 + 12); fg.fillStyle = '#f3e3c0';
+      rows.forEach((r, i) => fg.fillText(r, 20, 30 + i * 17)); fg.restore();
+    }
     if (debug && sense.trace.length > 2) {          // brightness inside the ring over the last 3 s (no text)
       const tr = sense.trace, t1 = tr[tr.length - 1].t;
       fg.strokeStyle = 'rgba(255,220,150,.8)'; fg.beginPath();
