@@ -269,7 +269,6 @@ const link = (() => {
   async function openSerial(p) {
     try { await p.open({ baudRate: 115200 }); }
     catch (e) { throw new Error('port busy? close the Arduino serial monitor and other pages using it — ' + (e.message || e)); }
-    try { await p.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
     port = p; writer = p.writable.getWriter(); kind = 'usb';
     api.connected = true; api.kind = 'usb'; dot.className = 'on';
     readLoop(p);
@@ -295,6 +294,7 @@ const link = (() => {
     const at = line.indexOf('@');
     if (at < 0) return;
     const msg = line.slice(at);
+    if (msg.startsWith('@P')) api.answered = true;
     if (msg.startsWith('@X')) api.onExit && api.onExit();
     else if (msg.startsWith('@S')) { api.state = +msg[2]; api.onState && api.onState(api.state); }
   }
@@ -324,6 +324,14 @@ const link = (() => {
     catch (e) { console.warn('connect', e); api.error = (e.name || 'Error') + ': ' + (e.message || e); }
     busy = false;
   };
+  // the earring was unplugged / restarted and came back: reopen it without asking
+  const recent = [];
+  if (navigator.serial) navigator.serial.addEventListener('connect', () => {
+    const now = performance.now();
+    while (recent.length && now - recent[0] > 30000) recent.shift();
+    if (recent.length >= 3) { api.error = 'earring keeps restarting when opened — flash the latest firmware'; return; }
+    recent.push(now); setTimeout(() => api.reconnect(), 800);
+  });
   api.reconnect = async () => {                 // reopen a port the user already allowed, without asking again
     if (!navigator.serial || api.connected) return;
     try { const ports = await navigator.serial.getPorts(); if (ports.length) await openSerial(ports[0]); } catch (e) { console.warn('reconnect', e); api.error = 'reopen: ' + (e.name || '') + ' ' + (e.message || e); }
