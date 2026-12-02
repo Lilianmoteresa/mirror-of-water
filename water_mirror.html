@@ -261,10 +261,11 @@ const SERVICE = '7a1e0001-5c4e-4d2b-9a77-c0ffee2027aa';
 const COMMAND = '7a1e0002-5c4e-4d2b-9a77-c0ffee2027aa';
 const link = (() => {
   let port = null, writer = null, chr = null, kind = null, busy = false;
-  const api = { state: -1, connected: false, kind: null, onExit: null, onState: null };
+  const api = { state: -1, connected: false, kind: null, onExit: null, onState: null, error: '' };
 
   async function openSerial(p) {
-    await p.open({ baudRate: 115200 });
+    try { await p.open({ baudRate: 115200 }); }
+    catch (e) { throw new Error('port busy? close the Arduino serial monitor and other pages using it — ' + (e.message || e)); }
     try { await p.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
     port = p; writer = p.writable.getWriter(); kind = 'usb';
     api.connected = true; api.kind = 'usb'; dot.className = 'on';
@@ -295,8 +296,11 @@ const link = (() => {
     else if (msg.startsWith('@S')) { api.state = +msg[2]; api.onState && api.onState(api.state); }
   }
   async function connectUsb() {
-    if (!navigator.serial) return false;
-    const p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    if (!navigator.serial) { api.error = 'this browser has no Web Serial (use desktop Chrome or Edge)'; return false; }
+    api.error = 'chooser opened';
+    // no filter: show every serial port, so the earring is listed whatever name macOS gives it
+    const p = await navigator.serial.requestPort();
+    api.error = '';
     await openSerial(p); return true;
   }
   async function connectBle() {
@@ -314,12 +318,12 @@ const link = (() => {
     if (api.connected || busy) return;
     busy = true;
     try { if (preferBle || !navigator.serial) await connectBle(); else await connectUsb(); }
-    catch (e) { console.warn('connect', e); }
+    catch (e) { console.warn('connect', e); api.error = (e.name || 'Error') + ': ' + (e.message || e); }
     busy = false;
   };
   api.reconnect = async () => {                 // reopen a port the user already allowed, without asking again
     if (!navigator.serial || api.connected) return;
-    try { const ports = await navigator.serial.getPorts(); if (ports.length) await openSerial(ports[0]); } catch (e) { console.warn('reconnect', e); }
+    try { const ports = await navigator.serial.getPorts(); if (ports.length) await openSerial(ports[0]); } catch (e) { console.warn('reconnect', e); api.error = 'reopen: ' + (e.name || '') + ' ' + (e.message || e); }
   };
   api.send = async (ch) => {
     try {
@@ -616,13 +620,15 @@ function recall() {
   recallBird(() => { link.send('R'); setTimeout(() => { released = false; ring.state = 'idle'; }, 1800); });
 }
 
-addEventListener('pointerdown', e => { if (!link.connected) link.connect(false); ripple.drop(e.clientX, e.clientY, 1.2); });
+addEventListener('pointerdown', e => ripple.drop(e.clientX, e.clientY, 1.2));
+addEventListener('click', () => { if (!link.connected) link.connect(false); });
 addEventListener('pointermove', e => { if (e.clientY > HY) ripple.drop(e.clientX, e.clientY, .2); wake(); });
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === 's') { released = false; onRecognized(); }
   if (k === 'r') recall();
   if (k === 'b') link.connect(true);
+  if (k === 'u') link.connect(false);
   if (k === 'd') debug = !debug;
   if (k === 'f') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
 });
@@ -665,14 +671,15 @@ function frame(now) {
       const tr = sense.trace[sense.trace.length - 1] || {};
       const rows = [
         'camera  ' + (camReady ? video.videoWidth + '×' + video.videoHeight : 'off'),
-        'link    ' + (link.connected ? link.kind : 'none') + '   earring state ' + link.state,
+        'serial  ' + (navigator.serial ? 'supported' : 'NOT supported') + '   link ' + (link.connected ? link.kind : 'none') + '   earring state ' + link.state,
+        'error   ' + (link.error || '—'),
         'last    ' + (lastLine || '—'),
         'ring    ' + ring.state + (released ? '  (released)' : '') + (needLink ? '  — click the page to link the earring' : ''),
         'present ' + sense.present.toFixed(2) + '   gold ' + ((tr.frac || 0) * 100).toFixed(1) + '%   contrast ' + (tr.std || 0).toFixed(0) + '   bright ' + (tr.mean || 0).toFixed(0),
         'flash   ' + (lastHandshake ? (lastHandshake.a === null ? '–' : lastHandshake.a.toFixed(1)) + ' / ' + (lastHandshake.b === null ? '–' : lastHandshake.b.toFixed(1)) + '  (need > 6)' : '—'),
       ];
       fg.save(); fg.font = '12px ui-monospace, Menlo, monospace'; fg.fillStyle = 'rgba(0,0,0,.6)';
-      fg.fillRect(12, 12, 360, rows.length * 17 + 12); fg.fillStyle = '#f3e3c0';
+      fg.fillRect(12, 12, 560, rows.length * 17 + 12); fg.fillStyle = '#f3e3c0';
       rows.forEach((r, i) => fg.fillText(r, 20, 30 + i * 17)); fg.restore();
     }
     if (debug && sense.trace.length > 2) {          // brightness inside the ring over the last 3 s (no text)
